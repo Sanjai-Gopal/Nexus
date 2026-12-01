@@ -7,6 +7,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 
 interface PreviewTerminalProps {
+  projectId?: string;
   output?: string;
   onData?: (data: string) => void;
   onResize?: (dimensions: { cols: number; rows: number }) => void;
@@ -15,6 +16,7 @@ interface PreviewTerminalProps {
 }
 
 export const PreviewTerminal = ({
+  projectId,
   output = "",
   onData,
   onResize,
@@ -25,6 +27,7 @@ export const PreviewTerminal = ({
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const lastLengthRef = useRef(0);
+  const previousProjectIdRef = useRef(projectId);
   const resizeFrameRef = useRef<number | null>(null);
   const lastDimensionsRef = useRef<{ cols: number; rows: number } | null>(null);
   const onDataRef = useRef(onData);
@@ -90,9 +93,8 @@ export const PreviewTerminal = ({
         return;
       }
       try {
-        const { clientWidth, clientHeight } = containerRef.current;
-        if (clientWidth <= 0 || clientHeight <= 0) return;
-
+        // Let the fit addon handle temporarily hidden/zero-sized containers.
+        // It safely no-ops or throws when the element cannot be measured.
         fitAddon.fit();
         const dimensions = { cols: terminal.cols, rows: terminal.rows };
         if (dimensions.cols <= 0 || dimensions.rows <= 0) return;
@@ -109,13 +111,16 @@ export const PreviewTerminal = ({
 
     const scheduleFit = () => {
       if (resizeFrameRef.current !== null) return;
-      resizeFrameRef.current = requestAnimationFrame(() => {
+      resizeFrameRef.current = window.requestAnimationFrame(() => {
         resizeFrameRef.current = null;
         handleFit();
       });
     };
 
-    scheduleFit();
+    // Attempt an initial fit immediately. If the pane is not measurable yet,
+    // FitAddon safely no-ops or throws; ResizeObserver will schedule another
+    // fit as soon as the browser completes the pane layout.
+    handleFit();
 
     const resizeObserver = new ResizeObserver(scheduleFit);
     resizeObserver.observe(containerRef.current);
@@ -124,7 +129,7 @@ export const PreviewTerminal = ({
 
     return () => {
       if (resizeFrameRef.current !== null) {
-        cancelAnimationFrame(resizeFrameRef.current);
+        window.cancelAnimationFrame(resizeFrameRef.current);
         resizeFrameRef.current = null;
       }
       window.removeEventListener("resize", scheduleFit);
@@ -135,6 +140,16 @@ export const PreviewTerminal = ({
       fitAddonRef.current = null;
     };
   }, [disabled]);
+
+  // A terminal instance is reused across project navigation. Clear it only
+  // when the active project actually changes (not on the initial mount).
+  useEffect(() => {
+    if (previousProjectIdRef.current === projectId) return;
+
+    terminalRef.current?.clear();
+    lastLengthRef.current = 0;
+    previousProjectIdRef.current = projectId;
+  }, [projectId]);
 
   // Handle output streaming
   useEffect(() => {

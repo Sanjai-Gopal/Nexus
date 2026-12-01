@@ -5,10 +5,11 @@ import { render, screen, fireEvent, act } from "@testing-library/react";
 
 // Mock @xterm/xterm and @xterm/addon-fit
 let mockClearFn = vi.fn();
+let mockResetFn = vi.fn();
 let mockWriteFn = vi.fn();
 let mockDisposeFn = vi.fn();
 let mockFocusFn = vi.fn();
-let mockFitFn = vi.fn();
+const { mockFitFn } = vi.hoisted(() => ({ mockFitFn: vi.fn() }));
 let mockTerminalInstances: Array<{ cols: number; rows: number }> = [];
 let mockResizeObserverCallback: (() => void) | null = null;
 const mockAnimationFrames = new Map<number, FrameRequestCallback>();
@@ -17,11 +18,17 @@ const mockOnDataFn = vi.fn(() => ({ dispose: vi.fn() }));
 const mockSetPreviewLayout = vi.fn();
 
 const flushAnimationFrames = () => {
-  const callbacks = Array.from(mockAnimationFrames.values());
-  mockAnimationFrames.clear();
-  act(() => {
-    callbacks.forEach((callback) => callback(0));
-  });
+  // Drain frames scheduled by layout/observer callbacks as well as the
+  // original request. The browser may enqueue another frame during a fit.
+  let iterations = 0;
+  while (mockAnimationFrames.size > 0 && iterations < 10) {
+    const callbacks = Array.from(mockAnimationFrames.values());
+    mockAnimationFrames.clear();
+    act(() => {
+      callbacks.forEach((callback) => callback(0));
+    });
+    iterations += 1;
+  }
 };
 
 vi.mock("@xterm/xterm", () => {
@@ -32,6 +39,7 @@ vi.mock("@xterm/xterm", () => {
     open = vi.fn();
     loadAddon = vi.fn();
     clear = mockClearFn;
+    reset = mockResetFn;
     write = mockWriteFn;
     dispose = mockDisposeFn;
     focus = mockFocusFn;
@@ -44,13 +52,11 @@ vi.mock("@xterm/xterm", () => {
   };
 });
 
-vi.mock("@xterm/addon-fit", () => {
-  return {
-    FitAddon: vi.fn().mockImplementation(() => ({
-      fit: mockFitFn,
-    })),
-  };
-});
+vi.mock("@xterm/addon-fit", () => ({
+  FitAddon: class MockFitAddon {
+    fit = mockFitFn;
+  },
+}));
 
 // Mock CSS import
 vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
@@ -129,21 +135,47 @@ describe("Issue #47 — Accessible Clear-Terminal Control", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockClearFn = vi.fn();
+    mockResetFn = vi.fn();
     mockWriteFn = vi.fn();
     mockDisposeFn = vi.fn();
     mockFocusFn = vi.fn();
-    mockFitFn = vi.fn();
+    mockFitFn.mockReset();
     mockTerminalInstances = [];
     mockResizeObserverCallback = null;
     mockAnimationFrames.clear();
     mockAnimationFrameId = 0;
-    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    // Install the scheduler directly on the jsdom window. Defining the
+    // properties avoids spy wrappers being bypassed by the environment's
+    // global/window animation-frame bindings.
+    const requestFrame = (callback: FrameRequestCallback) => {
       const id = ++mockAnimationFrameId;
       mockAnimationFrames.set(id, callback);
       return id;
-    });
-    vi.stubGlobal("cancelAnimationFrame", (id: number) => {
+    };
+    const cancelFrame = (id: number) => {
       mockAnimationFrames.delete(id);
+    };
+    Object.defineProperty(window, "requestAnimationFrame", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(requestFrame),
+    });
+    Object.defineProperty(window, "cancelAnimationFrame", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(cancelFrame),
+    });
+    // jsdom can expose distinct global and window bindings; keep both pointed
+    // at the same deterministic queue used by the component and the test.
+    Object.defineProperty(globalThis, "requestAnimationFrame", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(requestFrame),
+    });
+    Object.defineProperty(globalThis, "cancelAnimationFrame", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(cancelFrame),
     });
     mockRestart = vi.fn();
     mockTerminalOutput = "";
@@ -167,18 +199,44 @@ describe("Issue #47 — Accessible Clear-Terminal Control", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    Reflect.deleteProperty(HTMLDivElement.prototype, "clientWidth");
+    Reflect.deleteProperty(HTMLDivElement.prototype, "clientHeight");
     mockAnimationFrames.clear();
+  });
+
+  it("resets the terminal buffer and output offset when the active project changes", () => {
+    const { rerender } = render(
+      <PreviewTerminal projectId="project-1" output="previous project output" />,
+    );
+
+    expect(mockWriteFn).toHaveBeenCalledTimes(1);
+    expect(mockWriteFn.mock.calls[0][0]).toBe("previous project output");
+
+    rerender(
+      <PreviewTerminal projectId="project-2" output="new project output" />,
+    );
+
+    expect(mockClearFn).toHaveBeenCalledTimes(1);
+    expect(mockResetFn).not.toHaveBeenCalled();
+    expect(mockWriteFn).toHaveBeenCalledTimes(2);
+    expect(mockWriteFn.mock.calls[1][0]).toBe("new project output");
   });
 
   it("reports changed terminal dimensions once when pane resize notifications are bursty", () => {
     const onResize = vi.fn();
-    const { container } = render(<PreviewTerminal onResize={onResize} />);
-    const terminalContainer = container.querySelector(".bg-sidebar") as HTMLDivElement;
 
-    Object.defineProperty(terminalContainer, "clientWidth", { configurable: true, value: 800 });
-    Object.defineProperty(terminalContainer, "clientHeight", { configurable: true, value: 400 });
+    // Make the terminal pane measurable before its mount effect schedules
+    // the initial fit. jsdom otherwise reports zero dimensions during layout.
+    Object.defineProperty(HTMLDivElement.prototype, "clientWidth", {
+      configurable: true,
+      get: () => 800,
+    });
+    Object.defineProperty(HTMLDivElement.prototype, "clientHeight", {
+      configurable: true,
+      get: () => 400,
+    });
 
-    // Initial fit reports the current grid.
+    render(<PreviewTerminal onResize={onResize} />);
     flushAnimationFrames();
     expect(mockFitFn).toHaveBeenCalledTimes(1);
     expect(onResize).toHaveBeenCalledTimes(1);
