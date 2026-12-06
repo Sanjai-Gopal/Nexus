@@ -5,47 +5,43 @@ import { css } from "@codemirror/lang-css";
 import { json } from "@codemirror/lang-json";
 import { markdown } from "@codemirror/lang-markdown";
 import { python } from "@codemirror/lang-python";
+import {
+  getLanguageName,
+  hasLanguageGrammar,
+} from "./language-metadata";
 
-interface LanguageConfig {
-  label: string;
-  createExtension: () => Extension;
-}
+export { getLanguageName, hasLanguageGrammar };
 
-const getLanguageConfig = (filename: string): LanguageConfig | undefined => {
-  const ext = filename.split(".").pop()?.toLowerCase();
+const createExtensionForFile = (filename: string): Extension => {
+  const ext = filename.includes(".")
+    ? filename.split(".").pop()?.toLowerCase()
+    : undefined;
 
   switch (ext) {
     case "js":
-      return { label: "JavaScript", createExtension: () => javascript() };
+      return javascript();
     case "jsx":
-      return { label: "JavaScript", createExtension: () => javascript({ jsx: true }) };
+      return javascript({ jsx: true });
     case "ts":
-      return { label: "TypeScript", createExtension: () => javascript({ typescript: true }) };
+      return javascript({ typescript: true });
     case "tsx":
-      return {
-        label: "TypeScript",
-        createExtension: () => javascript({ typescript: true, jsx: true }),
-      };
+      return javascript({ typescript: true, jsx: true });
     case "html":
-      return { label: "HTML", createExtension: () => html() };
+      return html();
     case "css":
-      return { label: "CSS", createExtension: () => css() };
+      return css();
     case "json":
-      return { label: "JSON", createExtension: () => json() };
+      return json();
     case "md":
     case "mdx":
-      return { label: "Markdown", createExtension: () => markdown() };
+      return markdown();
     case "py":
-      return { label: "Python", createExtension: () => python() };
+      return python();
     default:
-      return undefined;
+      return [];
   }
 };
 
-/** Returns the display name for the same language mapping used by CodeMirror. */
-export const getLanguageName = (filename: string): string =>
-  getLanguageConfig(filename)?.label ?? "Plain Text";
-
 /** Resolves the CodeMirror extension for a filename. */
 export const getLanguageExtension = (filename: string): Extension =>
-  getLanguageConfig(filename)?.createExtension() ?? [];
+  createExtensionForFile(filename);

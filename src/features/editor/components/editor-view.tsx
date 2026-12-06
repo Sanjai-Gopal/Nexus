@@ -7,7 +7,10 @@ import { useFile, useUpdateFile } from "@/features/projects/hooks/use-files";
 import { CodeEditor, type CursorPosition } from "./code-editor";
 import { useEditor } from "../hooks/use-editor";
 import { useEditorPreferences } from "../hooks/use-editor-preferences";
-import { getLanguageName } from "../extensions/language-extension";
+import {
+  getLanguageName,
+  hasLanguageGrammar,
+} from "../extensions/language-extension";
 import { TopNavigation } from "./top-navigation";
 import { FileBreadcrumbs } from "./file-breadcrumbs";
 import { Id } from "../../../../convex/_generated/dataModel";
@@ -101,6 +104,10 @@ export const EditorView = ({
     activeFile && !activeFile.storageId
       ? getLanguageName(activeFile.name)
       : null;
+  const isLanguageFallback =
+    activeFile && !activeFile.storageId
+      ? !hasLanguageGrammar(activeFile.name)
+      : false;
   const saveStatus = hasConflict
     ? "Conflict"
     : isSaving
@@ -210,6 +217,15 @@ export const EditorView = ({
               className="flex shrink-0 items-center gap-1.5"
             >
               <span>{languageName}</span>
+              {isLanguageFallback && (
+                <span
+                  className="text-xs text-muted-foreground/80"
+                  title="No syntax highlighting grammar is registered for this file extension; using plain text fallback."
+                  data-testid="editor-language-fallback"
+                >
+                  (no syntax grammar)
+                </span>
+              )}
               <span aria-hidden="true">·</span>
               <span className={saveStatusClass}>
                 {saveStatus === "Saved" && <CheckIcon className="mr-1 inline size-3" />}
