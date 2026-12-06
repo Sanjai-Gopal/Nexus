@@ -5,8 +5,9 @@ import { cn } from "@/lib/utils";
 import type { UIMessage } from "ai";
 import { ArrowDownIcon, DownloadIcon } from "lucide-react";
 import type { ComponentProps } from "react";
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
+import type { ConversationScrollStore } from "@/features/conversations/utils/scroll-position";
 
 export type ConversationProps = ComponentProps<typeof StickToBottom>;
 
@@ -98,6 +99,64 @@ export const ConversationScrollButton = ({
       </Button>
     )
   );
+};
+
+export interface ConversationScrollManagerProps {
+  conversationId: string | null;
+  messageCount: number;
+  scrollStore: ConversationScrollStore;
+}
+
+export const ConversationScrollManager = ({
+  conversationId,
+  messageCount,
+  scrollStore,
+}: ConversationScrollManagerProps) => {
+  const { scrollRef, scrollToBottom } = useStickToBottomContext();
+  const restoredForRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !conversationId) return;
+
+    const handleScroll = () => {
+      scrollStore.save(conversationId, el.scrollTop);
+    };
+
+    el.addEventListener("scroll", handleScroll, { passive: true });
+    return () => {
+      scrollStore.save(conversationId, el.scrollTop);
+      el.removeEventListener("scroll", handleScroll);
+    };
+  }, [conversationId, scrollRef, scrollStore]);
+
+  useEffect(() => {
+    if (!conversationId) {
+      restoredForRef.current = null;
+      return;
+    }
+    if (messageCount === 0 || restoredForRef.current === conversationId) {
+      return;
+    }
+
+    const el = scrollRef.current;
+    if (!el) return;
+
+    restoredForRef.current = conversationId;
+    const action = scrollStore.resolveScrollAction(conversationId);
+
+    const frame = requestAnimationFrame(() => {
+      if (action.type === "restore") {
+        el.scrollTop = action.scrollTop;
+      } else {
+        scrollToBottom();
+      }
+    });
+
+    return () => cancelAnimationFrame(frame);
+  }, [conversationId, messageCount, scrollRef, scrollStore, scrollToBottom]);
+
+  return null;
 };
 
 const getMessageText = (message: UIMessage): string =>
